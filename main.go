@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -43,8 +44,7 @@ func post(client *http.Client, endpoint, path string, payload any, want int, out
 	return nil
 }
 
-func run(endpoint string) error {
-	client := &http.Client{Timeout: 5 * time.Second}
+func seed(client *http.Client, endpoint string) error {
 	if err := post(client, endpoint, "/v1/tables", map[string]any{
 		"name": table, "keySchema": map[string]string{"pk": "tenant", "sk": "at"},
 	}, http.StatusCreated, nil); err != nil {
@@ -64,6 +64,10 @@ func run(endpoint string) error {
 			return err
 		}
 	}
+	return nil
+}
+
+func query(client *http.Client, endpoint string) ([]auditEvent, error) {
 	var result struct {
 		Items []map[string]attribute `json:"items"`
 	}
@@ -72,20 +76,51 @@ func run(endpoint string) error {
 		"skLow": attribute{"2026-01-10T00:00:00Z"}, "skHigh": attribute{"2026-01-11T00:00:00Z"},
 		"consistency": "strong",
 	}, http.StatusOK, &result); err != nil {
-		return err
+		return nil, err
 	}
 	if result.Items == nil {
-		return fmt.Errorf("/v1/Query: expected an items array")
+		return nil, fmt.Errorf("/v1/Query: expected an items array")
 	}
 	events := make([]auditEvent, 0, len(result.Items))
 	for _, item := range result.Items {
 		event := auditEvent{item["tenant"].S, item["at"].S, item["action"].S}
 		if event.Tenant == "" || event.At == "" || event.Action == "" {
-			return fmt.Errorf("/v1/Query: invalid audit document")
+			return nil, fmt.Errorf("/v1/Query: invalid audit document")
 		}
 		events = append(events, event)
 	}
-	return json.NewEncoder(os.Stdout).Encode(events)
+	return events, nil
+}
+
+func run(endpoint string, serve bool) error {
+	client := &http.Client{Timeout: 3 * time.Second}
+	if err := seed(client, endpoint); err != nil {
+		return err
+	}
+	if !serve {
+		events, err := query(client, endpoint)
+		if err != nil {
+			return err
+		}
+		return json.NewEncoder(os.Stdout).Encode(events)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /audit", func(w http.ResponseWriter, _ *http.Request) {
+		events, err := query(client, endpoint)
+		if err != nil {
+			log.Printf("Audit query failed: %v", err)
+			http.Error(w, "CefasDB read failed", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(events); err != nil {
+			log.Printf("Writing audit response failed: %v", err)
+		}
+	})
+	server := &http.Server{Addr: ":8080", Handler: mux, ReadHeaderTimeout: 3 * time.Second}
+	log.Printf("Serving the audit timeline on %s", server.Addr)
+	return server.ListenAndServe()
 }
 
 func main() {
@@ -93,7 +128,8 @@ func main() {
 	if endpoint == "" {
 		endpoint = "http://127.0.0.1:8080"
 	}
-	if err := run(strings.TrimRight(endpoint, "/")); err != nil {
+	serve := len(os.Args) == 2 && os.Args[1] == "--serve"
+	if err := run(strings.TrimRight(endpoint, "/"), serve); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

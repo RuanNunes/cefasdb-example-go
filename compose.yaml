@@ -19,8 +19,16 @@ services:
 
   app:
     build: .
+    command: ["--serve"]
     environment:
       CEFAS_URL: http://cefasdb:8080
+    ports:
+      - "127.0.0.1:${APP_PORT:-8083}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "4", "-O", "/dev/null", "http://127.0.0.1:8080/audit"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
     depends_on:
       cefasdb:
         condition: service_healthy
