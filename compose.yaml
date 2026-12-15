@@ -1,0 +1,29 @@
+services:
+  cefasdb:
+    build:
+      context: .
+      dockerfile: Dockerfile.cefasdb
+    environment:
+      GOMAXPROCS: "4"
+      GOMEMLIMIT: 3GiB
+    volumes:
+      - cefasdb-data:/var/lib/cefas
+    cpus: 4
+    mem_limit: 4g
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  app:
+    build: .
+    environment:
+      CEFAS_URL: http://cefasdb:8080
+    depends_on:
+      cefasdb:
+        condition: service_healthy
+
+volumes:
+  cefasdb-data:
